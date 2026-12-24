@@ -1,4 +1,4 @@
-/* Turns mouse movement into a change of the transform. */
+/* Turns mouse movement into a change. */
 #ifndef WZ_DRAG_H
 #define WZ_DRAG_H
 

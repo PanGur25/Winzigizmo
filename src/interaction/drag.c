@@ -1,7 +1,7 @@
 #include "drag.h"
+#include "apply.h"
 #include "../camera.h"
 #include "../handles/handle.h"
-#include "../math/quaternion.h"
 #include "../math/scalar.h"
 
 #include <string.h>
@@ -24,13 +24,19 @@ void wz_drag_start(winzigizmo *g, uint32_t id, int handle, const layout *l, cons
     memset(d, 0, sizeof *d);
     d->handle = handle;
     d->start = *t;
+    d->mode = l->mode;
     d->mouse = g->prev_mouse;
-    for (i = 0; i < 3; ++i) d->axes[i] = scl >= 0 ? l->scale[i] : l->move[i];
+    for (i = 0; i < 3; ++i) {
+        d->side[i] = l->side[i];
+        /* Scale needs a positive distance to the mouse. The others keep the axis, so
+           that the numbers on the label have the right sign. */
+        d->axes[i] = scl >= 0 ? l->arm[i] : l->axis[i];
+    }
     if (scl >= 0) d->value[0] = d->value[1] = d->value[2] = 1;
 
     if (rot >= 0) {
         vec3 arm;
-        d->normal = rot < 3 ? l->move[rot] : l->dir;
+        d->normal = rot < 3 ? l->axis[rot] : l->dir;
         d->edge_on = fabsf(dot(d->normal, l->dir)) < EDGE_ON_LIMIT;
         if (!d->edge_on) {
             ok = wz_ray_plane(g, ro, rd, l->pos, d->normal, &d->hit);
@@ -39,7 +45,7 @@ void wz_drag_start(winzigizmo *g, uint32_t id, int handle, const layout *l, cons
             /* The plane is useless for an edge-on ring: follow the mouse along
                the tangent at the point of the ring nearest to the viewer. */
             vec3 p;
-            vec2 a, b;
+            vec3 a, b;
             float dx, dy, dd;
             arm = norm(sub(mul(d->normal, dot(l->dir, d->normal)), l->dir));
             p = madd(l->pos, arm, l->unit);
@@ -68,7 +74,9 @@ void wz_drag_start(winzigizmo *g, uint32_t id, int handle, const layout *l, cons
     if (ok) d->id = id;
 }
 
-static void drag_translate(winzigizmo *g, int h, winzigizmo_transform *t)
+/* These three update the change since the start, or leave it when the mouse gives
+   no usable point */
+static void drag_translate(winzigizmo *g, int h)
 {
     winzigizmo_drag *d = &g->drag;
     int i;
@@ -83,11 +91,9 @@ static void drag_translate(winzigizmo *g, int h, winzigizmo_transform *t)
         for (i = 0; i < 3; ++i)
             if (i != h - 3) d->value[i] = snap_to(dot(hit, d->axes[i]), g->snap.translate);
     }
-    t->position = d->start.position;
-    for (i = 0; i < 3; ++i) t->position = madd(t->position, d->axes[i], d->value[i]);
 }
 
-static void drag_rotate(winzigizmo *g, winzigizmo_transform *t)
+static void drag_rotate(winzigizmo *g)
 {
     winzigizmo_drag *d = &g->drag;
     if (d->edge_on) {
@@ -105,11 +111,9 @@ static void drag_rotate(winzigizmo *g, winzigizmo_transform *t)
         d->angle += delta;
     }
     d->value[0] = snap_to(d->angle, g->snap.rotate);
-    t->orientation = wz_quat_norm(winzigizmo_quat_mul(winzigizmo_quat_axis_angle(d->normal, d->value[0]),
-                                              d->start.orientation));
 }
 
-static void drag_scale(winzigizmo *g, int h, winzigizmo_transform *t)
+static void drag_scale(winzigizmo *g, int h)
 {
     winzigizmo_drag *d = &g->drag;
     float f;
@@ -129,7 +133,6 @@ static void drag_scale(winzigizmo *g, int h, winzigizmo_transform *t)
     for (i = 0; i < 3; ++i) {
         if (h < 3 ? i != h : i == h - 3) continue;
         d->value[i] = f;
-        set(&t->scale, i, get(d->start.scale, i) * f);
     }
 }
 
@@ -139,11 +142,10 @@ void wz_drag_update(winzigizmo *g, winzigizmo_transform *t)
     if (g->cancel) {
         *t = g->drag.start;
         g->drag.id = 0;
-    } else if (translate_index(handle) >= 0) {
-        drag_translate(g, translate_index(handle), t);
-    } else if (scale_index(handle) >= 0) {
-        drag_scale(g, scale_index(handle), t);
-    } else {
-        drag_rotate(g, t);
+        return;
     }
+    if (translate_index(handle) >= 0) drag_translate(g, translate_index(handle));
+    else if (scale_index(handle) >= 0) drag_scale(g, scale_index(handle));
+    else drag_rotate(g);
+    wz_apply_to_transform(&g->drag, t);
 }

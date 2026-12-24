@@ -5,8 +5,10 @@
 #include "camera.h"
 #include "draw/draw.h"
 #include "handles/layout.h"
+#include "interaction/apply.h"
 #include "interaction/drag.h"
 #include "interaction/picking.h"
+#include "math/transform.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +43,7 @@ void winzigizmo_free(winzigizmo *g)
 {
     free(g->cmds);
     free(g->points);
+    free(g->depths);
     memset(g, 0, sizeof *g);
 }
 
@@ -81,13 +84,13 @@ int winzigizmo_manipulate(winzigizmo *g, uint32_t id, int ops, int mode, winzigi
         g->drag.seen = 1;
         if (!(ops & g->drag.handle)) g->drag.id = 0; /* the handle was switched off */
     }
-    if (!g->drag.id && g->grab.id == id && (ops & g->grab.handle) && wz_make_layout(g, t, ops, mode, &l)) {
+    if (!g->drag.id && g->grab.id == id && (ops & g->grab.handle) && wz_make_layout(g, id, t, ops, mode, &l)) {
         wz_drag_start(g, id, g->grab.handle, &l, t);
         g->drag.seen = 1;
     }
     if (g->drag.id == id) wz_drag_update(g, t);
 
-    if (wz_make_layout(g, t, ops, mode, &l)) {
+    if (wz_make_layout(g, id, t, ops, mode, &l)) {
         if (g->can_pick && !g->drag.id) wz_pick(g, id, &l);
         wz_draw(g, id, &l);
     }
@@ -96,10 +99,26 @@ int winzigizmo_manipulate(winzigizmo *g, uint32_t id, int ops, int mode, winzigi
 
 int winzigizmo_manipulate_matrix(winzigizmo *g, uint32_t id, int ops, int mode, float m[16])
 {
+    int row_major = g->convention & WINZIGIZMO_ROW_MAJOR, dragged = winzigizmo_is_using_id(g, id);
     winzigizmo_transform t;
-    int changed;
-    winzigizmo_transform_from_matrix(&t, m);
-    changed = winzigizmo_manipulate(g, id, ops, mode, &t);
-    if (changed) winzigizmo_transform_to_matrix(&t, m); /* untouched otherwise: no drift */
-    return changed;
+    float before[16], after[16];
+
+    if (row_major) wz_transpose(m, before);
+    else memcpy(before, m, sizeof before);
+    memcpy(after, before, sizeof after);
+
+    /* The transform only places the gizmo: it cannot hold everything a matrix can */
+    winzigizmo_transform_from_matrix(&t, before);
+    winzigizmo_manipulate(g, id, ops, mode, &t);
+    if (winzigizmo_is_using_id(g, id)) {
+        if (!dragged) memcpy(g->drag.matrix, before, sizeof before);
+        wz_apply_to_matrix(&g->drag, after);
+    } else if (dragged && g->cancel) {
+        memcpy(after, g->drag.matrix, sizeof after);
+    }
+
+    if (!memcmp(before, after, sizeof before)) return 0;
+    if (row_major) wz_transpose(after, m);
+    else memcpy(m, after, sizeof after);
+    return 1;
 }

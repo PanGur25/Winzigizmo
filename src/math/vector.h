@@ -12,13 +12,6 @@ typedef winzigizmo_vec3 vec3;
 /* ---- 2D ---- */
 
 static inline vec2 v2(float x, float y) { vec2 r; r.x = x; r.y = y; return r; }
-static inline float dist2d(vec2 a, vec2 b) { return hypotf(a.x - b.x, a.y - b.y); }
-
-/* Which side of the line o -> a is b on? The sign tells, 0 is on the line. */
-static inline float turn(vec2 o, vec2 a, vec2 b)
-{
-    return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-}
 
 /* ---- 3D ---- */
 
@@ -37,6 +30,16 @@ static inline vec3 norm(vec3 a)
 {
     float l = len(a);
     return l > 0 ? mul(a, 1 / l) : a;
+}
+
+/* ---- points on the screen: pixels in x and y, depth in z ---- */
+
+/* These two look at x and y only */
+static inline float dist2d(vec3 a, vec3 b) { return hypotf(a.x - b.x, a.y - b.y); }
+/* Which side of the line o -> a is b on? The sign tells, 0 is on the line. */
+static inline float turn(vec3 o, vec3 a, vec3 b)
+{
+    return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
 }
 
 /* Component by index */

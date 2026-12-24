@@ -20,7 +20,7 @@ static void near_(float a, float b, float eps, const char *what, int line)
 static float view[16], proj[16];
 static winzigizmo g;
 static winzigizmo_transform T, U;       /* U: optional second gizmo */
-static int ops, mode, two, down, cancel, over = 1, changed;
+static int convention, ops, mode, two, down, cancel, over = 1, changed;
 static winzigizmo_vec2 mouse;
 
 static winzigizmo_vec3 vec(float x, float y, float z) { winzigizmo_vec3 v; v.x = x; v.y = y; v.z = z; return v; }
@@ -57,11 +57,33 @@ static winzigizmo_vec2 scr(winzigizmo_vec3 p)
     return r;
 }
 
+static void transpose(const float from[16], float to[16])
+{
+    int i;
+    for (i = 0; i < 16; ++i) to[i] = from[i % 4 * 4 + i / 4];
+}
+
+/* The matrices the way a program with this convention would have them */
+static void convert(const float from[16], float to[16], int is_proj)
+{
+    float m[16];
+    int i;
+    memcpy(m, from, sizeof m);
+    for (i = 0; is_proj && i < 4; ++i) {
+        if (convention & WINZIGIZMO_CLIP_Y_DOWN) m[i * 4 + 1] = -m[i * 4 + 1];
+        if (convention & WINZIGIZMO_REVERSED_Z) m[i * 4 + 2] = m[i * 4 + 3] - m[i * 4 + 2];
+    }
+    if (convention & WINZIGIZMO_ROW_MAJOR) transpose(m, to);
+    else memcpy(to, m, sizeof m);
+}
+
 static void frame(void)
 {
     winzigizmo_frame f;
+    float v[16], p[16];
+    convert(view, v, 0); convert(proj, p, 1);
     memset(&f, 0, sizeof f);
-    f.view = view; f.proj = proj; f.w = W; f.h = H;
+    f.view = v; f.proj = p; f.w = W; f.h = H;
     f.mouse_x = mouse.x; f.mouse_y = mouse.y;
     f.mouse_down = down; f.mouse_over = over; f.cancel = cancel;
     winzigizmo_begin(&g, &f);
@@ -84,6 +106,7 @@ static void reset(int new_ops, int new_mode)
 {
     winzigizmo_free(&g);
     winzigizmo_init(&g);
+    g.convention = convention;
     T = U = winzigizmo_transform_identity();
     ops = new_ops; mode = new_mode; two = down = cancel = 0; over = 1;
     frame();
@@ -160,14 +183,14 @@ static void test_behaviour(void)
     int i;
     look(vec(3, 4, 6), 0);
 
-    /* Local axis of a rotated object */
+    /* Local axis of a rotated object; X points away, so its handle is on the other side */
     reset(WINZIGIZMO_TRANSLATE, WINZIGIZMO_LOCAL);
     T.orientation = winzigizmo_quat_axis_angle(vec(0, 1, 0), 0.5f);
     s = unit();
     v = winzigizmo_quat_rotate(T.orientation, vec(1, 0, 0));
-    press(vec(v.x * s * 0.7f, 0, v.z * s * 0.7f));
+    press(vec(-v.x * s * 0.7f, 0, -v.z * s * 0.7f));
     CHECK(g.drag.handle == WINZIGIZMO_TRANSLATE_X);
-    at(vec(v.x * (s * 0.7f + 1), 0, v.z * (s * 0.7f + 1)));
+    at(vec(v.x * (1 - s * 0.7f), 0, v.z * (1 - s * 0.7f)));
     NEAR(T.position.x, v.x, 3e-3f); NEAR(T.position.z, v.z, 3e-3f);
     release();
 
@@ -273,6 +296,289 @@ static void test_behaviour(void)
     }
 }
 
+/* Opacity of the pyramid at the tip of an axis of the only handle shown */
+#define FLIPPED_ALPHA 0.65f /* as in src/draw/draw.c */
+
+static float tip_alpha(void)
+{
+    int i;
+    for (i = g.cmd_count; i-- > 0;) if (g.cmds[i].type == WINZIGIZMO_CMD_POLYGON) return g.cmds[i].color.a;
+    return -1;
+}
+
+/* Lines that lead to the tip, for the only handle shown: 1 or the number of dashes */
+static int arm_lines(void)
+{
+    int i, n = 0;
+    for (i = 0; i < g.cmd_count; ++i) if (g.cmds[i].type == WINZIGIZMO_CMD_POLYLINE) ++n;
+    return n;
+}
+
+/* Handles are on the side of the viewer. Looks from all eight corners. */
+static void test_flip(int kind)
+{
+    int corner, i;
+    for (corner = 0; corner < 8; ++corner) {
+        winzigizmo_vec3 sign = vec(corner & 1 ? -1.0f : 1.0f, corner & 2 ? -1.0f : 1.0f, corner & 4 ? -1.0f : 1.0f);
+        float side[3], s;
+        side[0] = sign.x; side[1] = sign.y; side[2] = sign.z;
+        look(vec(3 * sign.x, 4 * sign.y, 6 * sign.z), kind);
+        for (i = 0; i < 3; ++i) {
+            winzigizmo_vec3 e = vec(i == 0 ? side[0] : 0, i == 1 ? side[1] : 0, i == 2 ? side[2] : 0);
+            winzigizmo_vec3 q = vec(i == 0 ? 0 : side[0], i == 1 ? 0 : side[1], i == 2 ? 0 : side[2]);
+            float moved[3], scale[3];
+
+            reset(WINZIGIZMO_TRANSLATE_X << i, WINZIGIZMO_WORLD);
+            s = unit();
+            NEAR(tip_alpha(), side[i] < 0 ? FLIPPED_ALPHA : 1, 1e-5f);
+            CHECK(side[i] < 0 ? arm_lines() > 1 : arm_lines() == 1); /* dashed on the negative side */
+            press(vec(e.x * s * 0.7f, e.y * s * 0.7f, e.z * s * 0.7f));
+            CHECK(g.drag.handle == WINZIGIZMO_TRANSLATE_X << i);
+            NEAR(g.drag.value[i], 0, 1e-3f);
+            at(vec(e.x * (s * 0.7f + 0.5f), e.y * (s * 0.7f + 0.5f), e.z * (s * 0.7f + 0.5f)));
+            moved[0] = T.position.x; moved[1] = T.position.y; moved[2] = T.position.z;
+            NEAR(moved[i], 0.5f * side[i], 3e-3f);
+            NEAR(g.drag.value[i], 0.5f * side[i], 3e-3f); /* the label shows the real sign */
+            release();
+
+            reset(WINZIGIZMO_TRANSLATE, WINZIGIZMO_WORLD); /* plane */
+            press(vec(q.x * s * 0.4f, q.y * s * 0.4f, q.z * s * 0.4f));
+            CHECK(g.drag.handle == WINZIGIZMO_TRANSLATE_YZ << i);
+            release();
+
+            reset(WINZIGIZMO_SCALE, WINZIGIZMO_LOCAL); /* away from the object is always larger */
+            press(vec(e.x * s * 0.6f, e.y * s * 0.6f, e.z * s * 0.6f));
+            CHECK(g.drag.handle == WINZIGIZMO_SCALE_X << i);
+            at(vec(e.x * s * 0.9f, e.y * s * 0.9f, e.z * s * 0.9f));
+            scale[0] = T.scale.x; scale[1] = T.scale.y; scale[2] = T.scale.z;
+            NEAR(scale[i], 1.5f, 1e-2f);
+            release();
+
+            reset(WINZIGIZMO_SCALE, WINZIGIZMO_LOCAL);
+            press(vec(q.x * s * 0.4f, q.y * s * 0.4f, q.z * s * 0.4f));
+            CHECK(g.drag.handle == WINZIGIZMO_SCALE_YZ << i);
+            at(vec(q.x * s * 0.8f, q.y * s * 0.8f, q.z * s * 0.8f));
+            scale[0] = T.scale.x; scale[1] = T.scale.y; scale[2] = T.scale.z;
+            NEAR(scale[i], 1, 0); NEAR(scale[(i + 1) % 3], 2, 2e-2f); NEAR(scale[(i + 2) % 3], 2, 2e-2f);
+            release();
+        }
+    }
+
+    /* The side stays the same during a drag, even if the camera moves over */
+    look(vec(3, 4, 6), kind);
+    reset(WINZIGIZMO_TRANSLATE_X, WINZIGIZMO_WORLD);
+    press(vec(unit() * 0.7f, 0, 0));
+    look(vec(-3, 4, 6), kind);
+    frame();
+    NEAR(g.drag.side[0], 1, 0); NEAR(tip_alpha(), 1, 1e-5f);
+    release();
+    NEAR(tip_alpha(), FLIPPED_ALPHA, 1e-5f);
+
+    /* Exact front view: X and Y stay where they are */
+    look(vec(0, 0, 7), kind);
+    for (i = 0; i < 2; ++i) {
+        reset(WINZIGIZMO_TRANSLATE_X << i, WINZIGIZMO_WORLD);
+        NEAR(tip_alpha(), 1, 1e-5f);
+    }
+}
+
+/* Points of the output have the depth of the place they show */
+static void test_depth(int kind)
+{
+    int i;
+    float s, z, w, at_tip = 1e30f;
+    winzigizmo_vec2 tip;
+    look(vec(3, 4, 6), kind);
+    reset(WINZIGIZMO_TRANSLATE_Y, WINZIGIZMO_WORLD);
+    s = unit();
+    tip = scr(vec(0, s, 0));
+    z = view[6] * s + view[14]; /* in front of the camera */
+    w = proj[11] * z + proj[15];
+    z = (proj[10] * z + proj[14]) / w;
+    for (i = 0; i < g.point_count; ++i)
+        if (fabsf(g.points[i].x - tip.x) < 0.01f && fabsf(g.points[i].y - tip.y) < 0.01f) at_tip = g.depths[i];
+    NEAR(at_tip, z, 1e-5f);
+}
+
+/* Every kind of matrix has to give the same result as the one of OpenGL */
+static void test_conventions(void)
+{
+    int kind;
+    for (convention = 1; convention < 8; ++convention)
+        for (kind = 0; kind < 3; ++kind) { test_camera(kind); test_flip(kind); }
+    convention = 0;
+}
+
+/* ---- matrices ---- */
+
+static float M[16]; /* column-major */
+
+static void matrix_frame(void)
+{
+    winzigizmo_frame f;
+    float v[16], p[16], m[16];
+    convert(view, v, 0); convert(proj, p, 1); convert(M, m, 0);
+    memset(&f, 0, sizeof f);
+    f.view = v; f.proj = p; f.w = W; f.h = H;
+    f.mouse_x = mouse.x; f.mouse_y = mouse.y;
+    f.mouse_down = down; f.mouse_over = 1; f.cancel = cancel;
+    winzigizmo_begin(&g, &f);
+    changed = winzigizmo_manipulate_matrix(&g, 1, ops, mode, m);
+    convert(m, M, 0);
+}
+static void matrix_at(winzigizmo_vec3 p) { mouse = scr(p); matrix_frame(); }
+static void matrix_press(winzigizmo_vec3 p) { matrix_at(p); down = 1; matrix_frame(); matrix_frame(); }
+static void matrix_release(void) { down = 0; matrix_frame(); matrix_frame(); }
+static void same(const float *a, const float *b, float eps)
+{
+    int i;
+    for (i = 0; i < 16; ++i) NEAR(a[i], b[i], eps);
+}
+
+static void test_skewed_matrix(void)
+{
+    /* turned by 0.5 around Y, then Y leans over to X */
+    const float c = cosf(0.5f), n = sinf(0.5f);
+    const float start[16] = { c, 0, -n, 0,  0.4f * c, 1.5f, -0.4f * n, 0,  n, 0, c, 0,  0, 0, 0, 1 };
+    float want[16], s;
+    int i;
+    look(vec(3, 4, 6), 0);
+
+    /* Nothing changes without a drag, nor by a click */
+    memcpy(M, start, sizeof M);
+    reset(WINZIGIZMO_TRANSLATE, WINZIGIZMO_WORLD);
+    s = unit();
+    matrix_press(vec(s * 0.7f, 0, 0));
+    CHECK(winzigizmo_is_using(&g) && !changed);
+    same(M, start, 0);
+    matrix_at(vec(s * 0.7f + 1, 0, 0)); /* translation */
+    CHECK(changed);
+    memcpy(want, start, sizeof want); want[12] = 1;
+    same(M, want, 3e-3f);
+    for (i = 0; i < 12; ++i) NEAR(M[i], start[i], 0);
+    cancel = 1; matrix_frame(); cancel = 0;
+    same(M, start, 0);
+    matrix_release();
+
+    /* Rotation turns every column and keeps the shear */
+    memcpy(M, start, sizeof M);
+    reset(WINZIGIZMO_ROTATE_Y, WINZIGIZMO_WORLD);
+    matrix_press(vec(s * cosf(0.6f), 0, -s * sinf(0.6f)));
+    matrix_at(vec(s * cosf(1.1f), 0, -s * sinf(1.1f)));
+    for (i = 0; i < 4; ++i) {
+        float x = start[i * 4], z = start[i * 4 + 2];
+        want[i * 4] = c * x + n * z; want[i * 4 + 1] = start[i * 4 + 1]; want[i * 4 + 2] = c * z - n * x;
+        want[i * 4 + 3] = start[i * 4 + 3];
+    }
+    same(M, want, 1e-2f);
+    matrix_release();
+
+    /* Local scale: only the column of this axis */
+    memcpy(M, start, sizeof M);
+    reset(WINZIGIZMO_SCALE, WINZIGIZMO_LOCAL);
+    matrix_press(vec(n * s * 0.6f, 0, c * s * 0.6f));
+    CHECK(g.drag.handle == WINZIGIZMO_SCALE_Z);
+    matrix_at(vec(n * s * 1.2f, 0, c * s * 1.2f));
+    memcpy(want, start, sizeof want); want[8] *= 2; want[10] *= 2;
+    same(M, want, 2e-2f);
+    matrix_release();
+
+    /* World scale along X: the X of every column */
+    memcpy(M, start, sizeof M);
+    reset(WINZIGIZMO_SCALE, WINZIGIZMO_WORLD);
+    matrix_press(vec(s * 0.6f, 0, 0));
+    CHECK(g.drag.handle == WINZIGIZMO_SCALE_X && !changed);
+    matrix_at(vec(s * 1.2f, 0, 0));
+    memcpy(want, start, sizeof want);
+    for (i = 0; i < 3; ++i) want[i * 4] *= 2;
+    same(M, want, 2e-2f);
+    matrix_release();
+}
+
+/* A transform cannot be skewed: it keeps the rotation and changes the lengths */
+/* Do the lines a and b cross? Gives the place and the depth of both there. */
+static int crossing(int a, int b, winzigizmo_vec2 *at_point, float *za, float *zb)
+{
+    winzigizmo_vec2 p = g.points[a], r = g.points[a + 1], q = g.points[b], s = g.points[b + 1];
+    float d, t, u;
+    r.x -= p.x; r.y -= p.y; s.x -= q.x; s.y -= q.y;
+    d = r.x * s.y - r.y * s.x;
+    if (fabsf(d) < 1e-6f) return 0;
+    t = ((q.x - p.x) * s.y - (q.y - p.y) * s.x) / d;
+    u = ((q.x - p.x) * r.y - (q.y - p.y) * r.x) / d;
+    if (t < 0 || t > 1 || u < 0 || u > 1) return 0;
+    at_point->x = p.x + r.x * t; at_point->y = p.y + r.y * t;
+    *za = g.depths[a] + (g.depths[a + 1] - g.depths[a]) * t;
+    *zb = g.depths[b] + (g.depths[b + 1] - g.depths[b]) * u;
+    return 1;
+}
+
+/* Where rings cross on the screen, the near one is drawn later and the mouse takes it */
+static void test_ring_order(int kind)
+{
+    int look_from, a, b, i, k, seen = 0;
+    for (look_from = 0; look_from < 40; ++look_from) {
+        winzigizmo_vec3 eye = norm3(vec(sinf(look_from * 1.7f), sinf(look_from * 0.9f + 1), cosf(look_from * 2.3f)));
+        winzigizmo_vec2 places[32];
+        winzigizmo_color colors[32];
+        float low = 1e30f, high = -1e30f;
+        int count = 0;
+        look(vec(eye.x * 7, eye.y * 7, eye.z * 7), kind);
+        reset(WINZIGIZMO_ROTATE, WINZIGIZMO_WORLD);
+        for (i = 0; i < g.point_count; ++i) { low = fminf(low, g.depths[i]); high = fmaxf(high, g.depths[i]); }
+        for (a = 0; a < g.cmd_count; ++a) for (b = a + 1; b < g.cmd_count; ++b) {
+            const winzigizmo_cmd *first = &g.cmds[a], *second = &g.cmds[b];
+            if (!memcmp(&first->color, &second->color, 3 * sizeof(float))) continue;
+            for (i = 0; i + 1 < first->count; ++i) for (k = 0; k + 1 < second->count; ++k) {
+                float za, zb;
+                winzigizmo_vec2 place;
+                if (!crossing(first->first + i, second->first + k, &place, &za, &zb)) continue;
+                if (fabsf(za - zb) < 0.05f * (high - low)) continue; /* they meet in space */
+                CHECK(zb < za);
+                if (count < 32) { places[count] = place; colors[count++] = second->color; }
+            }
+        }
+        seen += count;
+        for (i = 0; i < count; ++i) {
+            int near_others = 0;
+            for (k = 0; k < count; ++k)
+                near_others += k != i && hypotf(places[k].x - places[i].x, places[k].y - places[i].y) < 12;
+            if (near_others) continue;
+            mouse = places[i]; down = 1; frame(); frame();
+            for (k = 0; k < 3 && g.drag.handle != WINZIGIZMO_ROTATE_X << k; ++k) {}
+            CHECK(k < 3 && !memcmp(&g.style.axis[k], &colors[i], 3 * sizeof(float)));
+            release();
+            T = winzigizmo_transform_identity(); frame();
+        }
+    }
+    CHECK(seen >= 100);
+}
+
+static void test_world_scale(void)
+{
+    int quarter;
+    float s;
+    look(vec(3, 4, 6), 0);
+    for (quarter = 0; quarter < 2; ++quarter) {
+        float a = quarter ? PI / 2 : PI / 4;
+        winzigizmo_quat q = winzigizmo_quat_axis_angle(vec(0, 1, 0), a);
+        reset(WINZIGIZMO_SCALE, WINZIGIZMO_WORLD);
+        T.orientation = q;
+        T.scale = vec(1, 1, 2);
+        s = unit();
+        press(vec(s * 0.6f, 0, 0));
+        CHECK(g.drag.handle == WINZIGIZMO_SCALE_X && !changed);
+        at(vec(s * 1.2f, 0, 0));
+        if (quarter) { /* Z of the object lies along X of the world: exact */
+            NEAR(T.scale.x, 1, 1e-3f); NEAR(T.scale.y, 1, 1e-6f); NEAR(T.scale.z, 4, 3e-2f);
+        } else {
+            NEAR(T.scale.x, sqrtf(2.5f), 1e-2f); NEAR(T.scale.y, 1, 1e-6f); NEAR(T.scale.z, 2 * sqrtf(2.5f), 2e-2f);
+        }
+        CHECK(!memcmp(&T.orientation, &q, sizeof q));
+        release();
+    }
+}
+
 static void test_matrix(void)
 {
     int i, k;
@@ -295,7 +601,12 @@ int main(void)
 {
     int kind;
     for (kind = 0; kind < 3; ++kind) { printf("camera %d\n", kind); test_camera(kind); }
+    for (kind = 0; kind < 3; ++kind) { test_flip(kind); test_depth(kind); test_ring_order(kind); }
+    test_conventions();
     test_behaviour();
+    test_world_scale();
+    for (convention = 0; convention < 2; ++convention) test_skewed_matrix(); /* column- and row-major */
+    convention = 0;
     test_matrix();
     winzigizmo_free(&g);
     printf("%d checks, %d failed\n", checks, failures);

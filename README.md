@@ -18,7 +18,10 @@ handles are made in the spirit of [ImGuizmo](https://github.com/CedricGuillemet/
 - Translation along an axis, in a plane and parallel to the screen
 - Rotation around the axes and around the view direction
 - Scale along an axis, in a plane and uniform
-- Axes of the object or of the world for translation and rotation
+- Handles that are always at hand: one that would point away from the camera moves to the other side of its axis
+  and becomes paler, with a dashed line
+- Rings with depth: the far side is paler and lies under the near one
+- Axes of the object or of the world
 - Any set of handles: `WINZIGIZMO_TRANSLATE`, `WINZIGIZMO_ROTATE`, `WINZIGIZMO_SCALE`, all together
   (`WINZIGIZMO_UNIVERSAL`) or single ones, for example `WINZIGIZMO_TRANSLATE_X | WINZIGIZMO_ROTATE_Y`
 - Snapping to a step for translation, rotation and scale: `g.snap`
@@ -26,6 +29,8 @@ handles are made in the spirit of [ImGuizmo](https://github.com/CedricGuillemet/
 - Canceling a drag, which returns the object to where it began: `frame.cancel`
 - Several gizmos at once: only the nearest handle reacts to the mouse
 - Perspective and orthographic cameras, any depth range
+- Column-major and row-major matrices, clip space with Y up or down, reversed depth: `g.convention`
+- Depth of every point, so that the scene can cover the gizmo: `g.depths`
 
 ## Building
 
@@ -73,7 +78,11 @@ for (int i = 0; i < g.cmd_count; ++i) {
 winzigizmo_free(&g); /* at the end */
 ```
 
-- Do you have a 4x4 matrix instead of `winzigizmo_transform`? Then use `winzigizmo_manipulate_matrix`.
+- Do you have a 4x4 matrix instead of `winzigizmo_transform`? Then use `winzigizmo_manipulate_matrix`. A skewed matrix stays skewed.
+- Scale along the axes of the world skews a turned object. Only a matrix can hold that; in `winzigizmo_transform` the
+  object keeps its rotation and only the lengths of its own axes change.
+- Matrices that are not like those of OpenGL are described once, after `winzigizmo_init`:
+  `g.convention = WINZIGIZMO_ROW_MAJOR | WINZIGIZMO_CLIP_Y_DOWN | WINZIGIZMO_REVERSED_Z`, only the needed ones.
 - `winzigizmo_is_over` and `winzigizmo_is_using` tell that the gizmo has the mouse: do not select objects or turn
   the camera then. Call them after `winzigizmo_manipulate`.
 
@@ -86,7 +95,7 @@ winzigizmo_free(&g); /* at the end */
 | `src/camera.*` | Camera: world → screen, rays from the mouse |
 | `src/math/` | General math: scalars, vectors, quaternions, transforms |
 | `src/handles/` | Handles: where the gizmo stands, the outlines of the handles |
-| `src/interaction/` | Picking a handle with the mouse and dragging |
+| `src/interaction/` | Picking a handle with the mouse, dragging, applying the change |
 | `src/draw/` | The list of shapes and the drawing itself |
 | `tests/winzigizmo_test.c` | Tests with a simulated mouse |
 

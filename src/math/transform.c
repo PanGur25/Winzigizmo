@@ -1,6 +1,13 @@
 /* Transform <-> matrix. */
+#include "transform.h"
 #include "quaternion.h"
 #include "vector.h"
+
+void wz_transpose(const float from[16], float to[16])
+{
+    int i;
+    for (i = 0; i < 16; ++i) to[i] = from[i % 4 * 4 + i / 4];
+}
 
 winzigizmo_transform winzigizmo_transform_identity(void)
 {

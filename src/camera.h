@@ -9,8 +9,8 @@ void wz_camera_begin(winzigizmo *g, const winzigizmo_frame *f);
 
 /* Clip-space w of p; positive in front of the camera */
 float wz_clip_w(const winzigizmo *g, vec3 p);
-/* World -> pixels */
-vec2 wz_project(const winzigizmo *g, vec3 p);
+/* World -> pixels, with the depth in z */
+vec3 wz_project(const winzigizmo *g, vec3 p);
 
 /* Unit direction from the camera towards p */
 vec3 wz_view_dir(const winzigizmo *g, vec3 p);

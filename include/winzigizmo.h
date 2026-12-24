@@ -7,7 +7,8 @@
  *
  * Conventions: matrices are column-major float[16] (OpenGL layout), vectors are
  * columns, screen origin is top-left. Right- and left-handed views, perspective
- * and orthographic projections and any depth range all work.
+ * and orthographic projections and any depth range all work. For other matrices
+ * see enum winzigizmo_convention.
  *
  * Per frame:
  *     winzigizmo_begin(&g, &frame);
@@ -68,8 +69,22 @@ enum winzigizmo_op {
                          | WINZIGIZMO_SCALE_X | WINZIGIZMO_SCALE_Y | WINZIGIZMO_SCALE_Z
 };
 
-/* Axes for translation and rotation. Scaling is always local. */
+/* Axes of the handles: those of the object or those of the world.
+ *
+ * Scaling a turned object along the axes of the world skews it. A matrix can hold
+ * that, so winzigizmo_manipulate_matrix() does it exactly. winzigizmo_transform has
+ * no place for it: there the object keeps its rotation, and its own axes get the
+ * new lengths. Without a rotation, or with right angles only, both are the same. */
 enum winzigizmo_mode { WINZIGIZMO_LOCAL, WINZIGIZMO_WORLD };
+
+/* What the matrices of the program look like, for winzigizmo.convention. Combine
+   freely; 0 is OpenGL. Matrices of Direct3D with row vectors (DirectXMath) lie in
+   memory just like those of OpenGL and need nothing here. */
+enum winzigizmo_convention {
+    WINZIGIZMO_ROW_MAJOR   = 1 << 0,  /* row by row, the translation in m[3], m[7], m[11] */
+    WINZIGIZMO_CLIP_Y_DOWN = 1 << 1,  /* clip space has Y down, as in Vulkan */
+    WINZIGIZMO_REVERSED_Z  = 1 << 2   /* near objects have the larger depth */
+};
 
 typedef struct winzigizmo_style {
     float size;                /* axis length and ring radius, pixels */
@@ -124,6 +139,9 @@ typedef struct winzigizmo_drag {
     uint32_t id;              /* 0: no drag */
     int handle, seen;
     winzigizmo_transform start;
+    int mode;                 /* enum winzigizmo_mode */
+    float matrix[16];         /* start, when a matrix is manipulated */
+    float side[3];            /* 1 or -1: side of each axis the handles are on */
     winzigizmo_vec3 axes[3];  /* manipulation frame, fixed for the whole drag */
     winzigizmo_vec3 normal;   /* drag plane normal or rotation axis */
     winzigizmo_vec3 hit;      /* world point under the mouse at the start */
@@ -141,15 +159,18 @@ typedef struct winzigizmo {
     /* settings, change at any time */
     winzigizmo_style style;
     winzigizmo_snap snap;
+    int convention;            /* enum winzigizmo_convention, for all matrices */
 
     /* output of the current frame */
     winzigizmo_cmd *cmds;
     int cmd_count;
     winzigizmo_vec2 *points;
+    float *depths;             /* one for each point: z / w after the projection. Draw with
+                                  it and a depth test to let the scene cover the gizmo */
     int point_count;
 
     /* internal */
-    int cmd_cap, point_cap;
+    int cmd_cap, point_cap, depth_cap;
     float vp[16];
     float vx, vy, vw, vh;
     float px_scale;
@@ -168,7 +189,8 @@ void winzigizmo_free(winzigizmo *g);
 void winzigizmo_begin(winzigizmo *g, const winzigizmo_frame *frame);
 
 /* Both return 1 when the transform changed during this call. Several gizmos may
-   be shown at once: only the best handle under the mouse reacts. */
+   be shown at once: only the best handle under the mouse reacts. The matrix may
+   be skewed and stays so. */
 int  winzigizmo_manipulate(winzigizmo *g, uint32_t id, int ops, int mode, winzigizmo_transform *t);
 int  winzigizmo_manipulate_matrix(winzigizmo *g, uint32_t id, int ops, int mode, float m[16]);
 
@@ -180,8 +202,8 @@ int  winzigizmo_is_using_id(const winzigizmo *g, uint32_t id);
 uint32_t winzigizmo_id(const char *name);  /* FNV-1a hash, never 0 */
 
 winzigizmo_transform winzigizmo_transform_identity(void);
-void winzigizmo_transform_to_matrix(const winzigizmo_transform *t, float m[16]);
-void winzigizmo_transform_from_matrix(winzigizmo_transform *t, const float m[16]);  /* drops shear */
+void winzigizmo_transform_to_matrix(const winzigizmo_transform *t, float m[16]);  /* column-major */
+void winzigizmo_transform_from_matrix(winzigizmo_transform *t, const float m[16]);  /* column-major; drops shear */
 winzigizmo_quat winzigizmo_quat_axis_angle(winzigizmo_vec3 unit_axis, float radians);
 winzigizmo_quat winzigizmo_quat_mul(winzigizmo_quat a, winzigizmo_quat b);          /* b first */
 winzigizmo_vec3 winzigizmo_quat_rotate(winzigizmo_quat q, winzigizmo_vec3 v);

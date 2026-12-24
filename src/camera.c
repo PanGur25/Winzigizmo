@@ -1,14 +1,38 @@
 #include "camera.h"
+#include "math/transform.h"
 
 #include <math.h>
+#include <string.h>
+
+/* Everything behind this point sees column-major matrices with Y up */
+static void read_matrix(const winzigizmo *g, const float *from, float to[16])
+{
+    if (g->convention & WINZIGIZMO_ROW_MAJOR) wz_transpose(from, to);
+    else memcpy(to, from, 16 * sizeof *to);
+}
+
+/* Does the camera look along -z of view space? */
+static int looks_along_minus_z(const winzigizmo *g, const float *p)
+{
+    if (!g->ortho) return p[11] < 0;
+    return (p[10] < 0) != ((g->convention & WINZIGIZMO_REVERSED_Z) != 0);
+}
 
 void wz_camera_begin(winzigizmo *g, const winzigizmo_frame *f)
 {
-    const float *v = f->view, *p = f->proj;
-    vec3 r0 = v3(v[0], v[4], v[8]), r1 = v3(v[1], v[5], v[9]), r2 = v3(v[2], v[6], v[10]);
-    vec3 c0 = cross(r1, r2), c1 = cross(r2, r0), c2 = cross(r0, r1); /* inverse * det */
-    float inv_det = 1 / dot(r0, c0), nx, ny;
+    float v[16], p[16];
+    vec3 r0, r1, r2, c0, c1, c2;
+    float inv_det, nx, ny;
     int i, j, k;
+
+    read_matrix(g, f->view, v);
+    read_matrix(g, f->proj, p);
+    if (g->convention & WINZIGIZMO_CLIP_Y_DOWN)
+        for (i = 0; i < 4; ++i) p[i * 4 + 1] = -p[i * 4 + 1];
+
+    r0 = v3(v[0], v[4], v[8]); r1 = v3(v[1], v[5], v[9]); r2 = v3(v[2], v[6], v[10]);
+    c0 = cross(r1, r2); c1 = cross(r2, r0); c2 = cross(r0, r1); /* inverse * det */
+    inv_det = 1 / dot(r0, c0);
 
     for (i = 0; i < 4; ++i)
         for (j = 0; j < 4; ++j) {
@@ -22,8 +46,7 @@ void wz_camera_begin(winzigizmo *g, const winzigizmo_frame *f)
 
     c0 = mul(c0, inv_det); c1 = mul(c1, inv_det); c2 = mul(c2, inv_det);
     g->eye = mul(add(add(mul(c0, v[12]), mul(c1, v[13])), mul(c2, v[14])), -1);
-    /* Does the camera look along -z or +z of view space? */
-    g->forward = norm(mul(c2, (g->ortho ? p[10] : p[11]) < 0 ? -1.0f : 1.0f));
+    g->forward = norm(mul(c2, looks_along_minus_z(g, p) ? -1.0f : 1.0f));
 
     g->prev_ray_o = g->ray_o;
     g->prev_ray_d = g->ray_d;
@@ -49,13 +72,14 @@ float wz_clip_w(const winzigizmo *g, vec3 p)
     return g->vp[3] * p.x + g->vp[7] * p.y + g->vp[11] * p.z + g->vp[15];
 }
 
-vec2 wz_project(const winzigizmo *g, vec3 p)
+vec3 wz_project(const winzigizmo *g, vec3 p)
 {
     const float *m = g->vp;
     float w = wz_clip_w(g, p);
     float x = (m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12]) / w;
     float y = (m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13]) / w;
-    return v2(g->vx + (x * 0.5f + 0.5f) * g->vw, g->vy + (0.5f - y * 0.5f) * g->vh);
+    float z = (m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14]) / w;
+    return v3(g->vx + (x * 0.5f + 0.5f) * g->vw, g->vy + (0.5f - y * 0.5f) * g->vh, z);
 }
 
 vec3 wz_view_dir(const winzigizmo *g, vec3 p)
